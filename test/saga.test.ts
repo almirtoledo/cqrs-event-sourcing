@@ -117,4 +117,34 @@ describe('Order Saga & ReserveStockHandler', () => {
     expect(commands[3]).toBeInstanceOf(CancelOrderCommand);
     expect(commands[3].reason).toBe('Falha na reserva de estoque');
   });
+
+  it('should recover from persistence failure by replaying events', async () => {
+    const repo = new OrderRepository();
+    const orderId = 'order-failure';
+
+    repo.simulateNextSaveFailure();
+    const order = new OrderAggregate(orderId);
+    order.createOrder();
+
+    await expect(repo.save(order)).rejects.toThrow(
+      'Simulated persistence failure',
+    );
+
+    expect(await repo.findById(orderId)).toBeUndefined();
+    const events = repo.getEvents(orderId);
+    expect(events.length).toBeGreaterThan(0);
+    expect(events[0]).toBeInstanceOf(OrderCreatedEvent);
+
+    const recovered = repo.replay(orderId);
+    expect(recovered.id).toBe(orderId);
+    const state = recovered.getState();
+    expect(state.status).toBe('created');
+    expect(state.version).toBe(1);
+    recovered.processPayment();
+    const eventsUncommitted = recovered.getUncommittedEvents();
+    const event = eventsUncommitted[eventsUncommitted.length - 1];
+    expect(event).toBeDefined();
+    expect(event.constructor.name).toBe('PaymentProcessedEvent');
+    expect((event as any).orderId).toBe(orderId);
+  });
 });
